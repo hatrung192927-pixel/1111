@@ -1,0 +1,748 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>SÀN MÔ PHỎNG — Mobile-first dọc (fit 1 màn) + Collapsible History</title>
+
+  <!-- Tailwind (dev CDN; for production build use compiled CSS) -->
+  <script src="https://cdn.tailwindcss.com" defer></script>
+
+  <!-- Lightweight Charts (v4) -->
+  <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.0.0/dist/lightweight-charts.standalone.production.js" defer></script>
+
+  <style>
+    :root{
+      --bg:#0b1020; --panel:#0f172a; --panel2:#101826; --text:#e6eef9; --muted:#8aa0c6;
+      --good:#22c55e; --bad:#ef4444; --brand:#2563eb; --amber:#f59e0b; --gold:#fbbf24;
+      --vh:1vh;        /* will be updated by JS to match visual viewport */
+      --header-h:56px; /* header height used to calculate available area */
+    }
+
+    html,body{height:100%; margin:0}
+    body{background:var(--bg);color:var(--text);font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial}
+
+    /* App full-screen layout so the page fits exactly one screen on mobile */
+    .app-fullscreen{ height: calc(var(--vh) * 100); display:flex; flex-direction:column; }
+    .app-header{ flex:0 0 var(--header-h); height:var(--header-h); }
+    .app-body{ flex:1 1 auto; display:flex; gap:12px; overflow:hidden; padding:12px; box-sizing:border-box; }
+
+    /* main + aside: both 100% of remaining height; internal areas scroll */
+    .app-main{ flex:1 1 0; display:flex; flex-direction:column; min-width:0; height:100%; }
+    .app-aside{ flex:0 0 360px; max-width:360px; display:flex; flex-direction:column; min-width:0; height:100%; }
+
+    /* internal scroll containers */
+    .inner-scroll{ overflow:auto; -webkit-overflow-scrolling: touch; }
+    .main-upper{ flex:0 0 62%; min-height:160px; } /* chart area */
+    .main-lower{ flex:1 1 0; min-height:0; }      /* lower cards & logs (scrollable) */
+
+    /* chart sizing inside main-upper */
+    .kline-holder{ position:relative; height:100%; width:100%; }
+    #chartLW{ width:100%; height:100%; }
+
+    /* keep aside content scrollable inside its box */
+    .aside-inner{ padding:0; height:100%; display:flex; flex-direction:column; gap:12px; }
+    .aside-content{ overflow:auto; padding:0; min-height:0; }
+
+    /* small adjustments */
+    .card{background:var(--panel);border-radius:12px;padding:12px;box-shadow:0 8px 30px rgba(2,6,23,.35)}
+    .soft{background:var(--panel2);border-radius:10px;padding:10px}
+    .ghost{background:rgba(255,255,255,.03);border-radius:8px;padding:8px}
+    .btn{padding:12px 14px;border-radius:12px;font-weight:800}
+    .btn-prim{background:var(--brand);color:#fff}
+    .muted{color:var(--muted)}
+    .side-toggle{display:flex;border-radius:12px;background:rgba(255,255,255,.06);padding:5px;gap:6px}
+    .side-toggle button{flex:1;border-radius:10px;padding:12px 10px;font-weight:900;border:2px solid transparent}
+    .side-toggle .up.active{background:rgba(34,197,94,.22);border-color:#34d399}
+    .side-toggle .down.active{background:rgba(239,68,68,.22);border-color:#f87171}
+
+    /* Collapsible with smooth height transition */
+    .collapsible { overflow: hidden; transition: max-height .32s ease, opacity .25s linear, padding .25s; max-height: 2000px; opacity: 1; }
+    .collapsible.collapsed { max-height: 0 !important; opacity: 0; padding-top: 0 !important; padding-bottom: 0 !important; margin: 0; }
+    .collapsible.collapsed * { pointer-events: none; user-select: none; }
+
+    /* Toggle button */
+    .toggle-btn { padding:6px 10px; border-radius:8px; background:rgba(255,255,255,.06); color:var(--text); border:1px solid rgba(255,255,255,.04); font-weight:700; cursor:pointer; }
+    .toggle-btn:active { transform:translateY(1px); }
+
+    /* compact for small screens */
+    @media (max-width: 760px){
+      .app-aside{ flex:0 0 auto; width:100%; max-width:none; order:2; } /* place aside under main */
+      .app-body{ flex-direction:column; padding:8px; gap:8px; }
+      .app-main{ order:1 }
+      .main-upper{ flex:0 0 60svh }
+      .main-lower{ flex:1 1 0; max-height:40svh }
+      .app-header{ height:64px; }
+      :root{ --header-h:64px; }
+      .app-aside{ max-height: calc(var(--vh) * 100 - var(--header-h)); }
+      .card{ padding:10px }
+      .btn{ padding:10px 12px }
+    }
+
+    /* accessibility: avoid auto-zoom on inputs in iOS */
+    input, select, textarea { font-size:16px; }
+  </style>
+</head>
+<body class="app-fullscreen">
+
+  <!-- HEADER -->
+  <header class="app-header px-4 py-2 bg-[#0d1428] sticky top-0 z-50 shadow">
+    <div class="max-w-[1400px] mx-auto h-full flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl overflow-hidden">
+          <img src="https://upload.wikimedia.org/wikipedia/commons/2/21/Flag_of_Vietnam.svg" class="w-full h-full object-cover" alt="VN">
+        </div>
+        <div class="text-lg font-bold"> SÀN MÔ PHỎNG </div>
+      </div>
+
+      <!-- Rank + Balance + controls -->
+      <div class="flex items-center gap-3">
+        <div class="rb-wrap hidden sm:inline-flex">
+          <div class="rb-inner px-2 py-1 bg-[#0d1428] rounded">
+            <div id="rankText" class="text-xs font-black text-white/90">Rank: —</div>
+            <div class="sep mx-2" style="width:1px;height:18px;background:rgba(255,255,255,.12)"></div>
+            <div class="text-[11px] text-blue-200/80">Số dư</div>
+            <div id="balanceText" class="text-sm font-extrabold ml-1">0 đ</div>
+          </div>
+        </div>
+        <button id="openDep" class="navbtn px-3 py-1 rounded bg-white/6 text-sm">Nạp</button>
+        <button id="openWit" class="navbtn px-3 py-1 rounded bg-white/6 text-sm">Rút</button>
+        <button id="togglePCModeMobile" class="navbtn px-3 py-1 rounded bg-white/6 text-sm md:hidden">PC</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- BODY: main + aside. Both are sized to fit remaining height; internal areas scroll -->
+  <div class="app-body">
+
+    <!-- MAIN (chart + lower cards). Chart is main-upper, rest in main-lower (scrollable). -->
+    <main class="app-main">
+      <div class="main-upper card">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="text-lg font-bold">Biểu đồ THỊ TRƯỜNG</h2>
+            <div class="small-muted">Mô phỏng 1 phút / 1 nến</div>
+          </div>
+          <div class="text-right text-xs">
+            <div class="text-blue-200">Cặp: BTC</div>
+            <div>Giá: <b id="pxNow">-</b></div>
+          </div>
+        </div>
+
+        <div class="kline-holder mt-3" style="height: calc(100% - 48px);">
+          <div id="chartLW"></div>
+
+          <div class="absolute left-4 top-4 z-10">
+            <div class="ohlc-hud flex gap-2">
+              <div class="ohlc-badge text-xs bg-white/4 rounded px-2 py-1">O: <b id="hudO">—</b></div>
+              <div class="ohlc-badge text-xs bg-white/4 rounded px-2 py-1">H: <b id="hudH">—</b></div>
+              <div class="ohlc-badge text-xs bg-white/4 rounded px-2 py-1">L: <b id="hudL">—</b></div>
+              <div class="ohlc-badge text-xs bg-white/4 rounded px-2 py-1">C: <b id="hudC">—</b></div>
+            </div>
+          </div>
+
+          <div class="absolute right-4 top-4 text-xs text-blue-200 bg-white/5 px-3 py-1 rounded" id="timerBig">60s</div>
+        </div>
+      </div>
+
+      <div class="main-lower inner-scroll mt-3">
+        <div class="card mb-3">
+          <div class="flex items-center justify-between">
+            <h3 class="font-semibold">Phiên</h3>
+            <span id="roundBadge" class="px-2 py-1 rounded bg-white/10 text-xs">OPEN</span>
+          </div>
+          <div class="mt-2 progress"><div id="roundProgress" style="width:0"></div></div>
+          <div class="mt-2 text-sm">Còn: <b id="roundCountdown">--:--</b> • Pha kế: <b id="phaseNext">KẾT QUẢ</b></div>
+          <div class="mt-1 text-xs text-blue-200">Mỗi vòng 60s: 20s mở đặt, 40s chờ kết quả. Nghỉ 10s rồi mở vòng mới.</div>
+        </div>
+
+        <div class="card mb-3">
+          <h3 class="font-semibold">Tổng hợp</h3>
+          <div class="grid grid-cols-2 gap-2 text-sm mt-2">
+            <div class="ghost p-2 rounded">
+              <div class="text-xs muted">Trong 100 nến gần nhất</div>
+              <div class="mt-1">TĂNG: <b id="statUp">0</b></div>
+              <div>GIẢM: <b id="statDown">0</b></div>
+            </div>
+            <div class="ghost p-2 rounded">
+              <div class="text-xs muted">Phiên hiện tại</div>
+              <div class="mt-1">Người đặt: <b id="statPeople">0</b></div>
+              <div>Tăng: <b id="statLong">0</b> đ<br/>Giảm: <b id="statShort">0</b> đ</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Collapsible History -->
+        <div class="card mb-3">
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="font-semibold">Lịch sử phiên</h3>
+            <button id="btnToggleHistory" class="toggle-btn" aria-expanded="true">Ẩn</button>
+          </div>
+          <div class="text-xs muted mb-1">Giới hạn 10 bản ghi.</div>
+          <div id="historyPanel" class="collapsible">
+            <div id="roundLog" style="max-height:220px; overflow:auto"></div>
+          </div>
+        </div>
+
+        <div class="card mb-3">
+          <h3 class="font-semibold">Nạp/Rút gần đây</h3>
+          <div class="grid grid-cols-2 gap-2 mt-2">
+            <div>
+              <div class="text-xs muted">Nạp</div>
+              <div id="miniDep" class="scroll-y" style="max-height:110px; overflow:auto"></div>
+            </div>
+            <div>
+              <div class="text-xs muted">Rút</div>
+              <div id="miniWit" class="scroll-y" style="max-height:110px; overflow:auto"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ASIDE (sticky on desktop, stacked on mobile). This area scrolls independently. -->
+    <aside class="app-aside">
+      <div class="aside-inner card p-3">
+        <div class="aside-content inner-scroll">
+          <h3 class="text-lg font-semibold">Đặt cược</h3>
+          <div class="mt-3">
+            <div class="side-toggle" id="betSideToggle">
+              <button id="btnUp" class="up active" aria-pressed="true">TĂNG</button>
+              <button id="btnDown" class="down" aria-pressed="false">GIẢM</button>
+            </div>
+
+            <div id="betWindowMsg" class="mt-2 text-xs font-bold text-emerald-300">ĐANG MỞ CƯỢC (20s đầu)</div>
+
+            <div class="mt-3 grid grid-cols-4 gap-2 text-sm" id="quickAmts">
+              <button data-amt="5000" class="btn btn-ghost">5k</button>
+              <button data-amt="10000" class="btn btn-ghost">10k</button>
+              <button data-amt="100000" class="btn btn-ghost">100k</button>
+              <button data-amt="1000000" class="btn btn-ghost">1tr</button>
+              <button data-amt="10000000" class="btn btn-ghost">10tr</button>
+              <button data-amt="100000000" class="btn btn-ghost">100tr</button>
+              <button data-amt="1000000000" class="btn btn-ghost">1 tỷ</button>
+              <button id="btnAllin" class="btn btn-ghost">All-in</button>
+            </div>
+
+            <div class="mt-3 flex items-center gap-2">
+              <input id="betAmount" type="number" min="1" placeholder="Số tiền muốn đặt" class="money flex-1" />
+              <button id="betSubmit" class="btn btn-prim">Đặt</button>
+            </div>
+
+            <p class="text-xs muted mt-2">Đúng → nhận <b>gấp đôi</b>. Sai → mất tiền.</p>
+            <div id="myBetLine" class="mt-2 text-xs"></div>
+            <div id="totalBetLine" class="mt-1 text-xs text-blue-300"></div>
+          </div>
+
+          <div class="mt-4 card soft">
+            <h3 class="font-semibold">Thông tin giá</h3>
+            <div class="mt-2 space-y-1">
+              <div class="flex items-center justify-between"><span class="muted">Giá hiện tại</span><b id="pxNow2">-</b></div>
+              <div class="flex items-center justify-between"><span class="muted">Tăng/Giảm</span><b id="pxDiff">-</b></div>
+              <div class="flex items-center justify-between"><span class="muted">Biên độ (1p)</span><b id="pxRange">-</b></div>
+            </div>
+          </div>
+
+          <div class="mt-4 card soft">
+            <h3 class="font-semibold">Người chơi</h3>
+            <div class="text-xs muted">Sinh ngẫu nhiên • 20s đầu • 1–4 người/nhịp • 10k→1tr/người</div>
+            <div id="peopleBox" class="mt-2" style="max-height:220px; overflow:auto"></div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+  </div>
+
+  <!-- MODALS (unchanged structure) -->
+  <div id="modalDep" class="modal" style="display:none">
+    <div class="card">
+      <div class="flex items-center justify-between">
+        <h3 class="text-lg font-semibold">Nạp tiền</h3>
+        <button class="navbtn" onclick="closeDep()">Đóng</button>
+      </div>
+      <div class="mt-2 text-xs">
+        <span class="muted">Ngân hàng:</span> <b>MB BANK</b>
+        <span class="mx-2">•</span>
+        <span class="muted">Tên:</span> <b>DINH DUY QUANG</b>
+      </div>
+      <div class="mt-2">
+        <span class="stk-pill">
+          <span>STK: <b id="stkNumber">1108111111</b></span>
+          <button id="btnCopyStk" title="Sao chép STK">Sao chép</button>
+        </span>
+      </div>
+      <div class="mt-3 grid grid-cols-3 gap-2 text-sm">
+        <button class="navbtn amt" data-v="50000">50k</button>
+        <button class="navbtn amt" data-v="100000">100k</button>
+        <button class="navbtn amt" data-v="500000">500k</button>
+        <button class="navbtn amt" data-v="1000000">1 triệu</button>
+        <button class="navbtn amt" data-v="10000000">10 triệu</button>
+        <button class="navbtn amt" data-v="50000000">50 triệu</button>
+        <button class="navbtn amt" data-v="100000000">100 triệu</button>
+      </div>
+      <div class="mt-3">
+        <input id="depSel" class="money w-full" type="text" inputmode="numeric" placeholder="Số tiền nạp (VND, có dấu ,)" />
+        <div class="text-xs text-blue-200 mt-1">Ví dụ: 1,000,000</div>
+      </div>
+      <div class="mt-3 text-sm">
+        Tải ảnh biên lai chuyển khoản (bắt buộc):
+        <input id="depFile" type="file" accept="image/*" class="block mt-2" />
+        <img id="depPreview" class="hidden mt-2 w-full h-40 object-contain rounded" />
+      </div>
+      <div class="mt-3">
+        <button id="depSubmit" class="btn btn-up w-full">Gửi yêu cầu nạp</button>
+        <div class="text-xs muted mt-1">Yêu cầu sẽ được duyệt sau 40 giây, tiền mới cộng vào số dư.</div>
+      </div>
+      <div class="mt-3">
+        <h4 class="font-semibold">Danh sách yêu cầu nạp</h4>
+        <div id="depList" class="scroll-y" style="max-height:200px"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="modalWit" class="modal" style="display:none">
+    <div class="card">
+      <div class="flex items-center justify-between">
+        <h3 class="text-lg font-semibold">Rút tiền</h3>
+        <button class="navbtn" onclick="closeWit()">Đóng</button>
+      </div>
+      <div class="mt-3 grid gap-2">
+        <input id="wBank" class="money" placeholder="Tên ngân hàng" />
+        <input id="wAcc" class="money" placeholder="Số tài khoản" />
+        <input id="wName" class="money" placeholder="Tên chủ tài khoản" />
+        <input id="wAmount" class="money" type="number" placeholder="Số tiền rút (VND)" />
+        <button id="wBtn" class="btn btn-down">Tạo lệnh rút</button>
+        <div class="text-xs muted">Trạng thái: <b>Đang xử lý</b> → <b>Thành công</b> sau ~1 giờ. (Tối thiểu 5,000,000 đ)</div>
+      </div>
+      <div class="mt-3">
+        <h4 class="font-semibold">Danh sách rút</h4>
+        <div id="wList" class="scroll-y" style="max-height:220px"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- RESULT OVERLAY -->
+  <div id="resultOverlay" style="display:none; position:fixed; inset:0; align-items:center; justify-content:center; z-index:10000;">
+    <div id="resultBox" class="res-box res-win" style="min-width:280px; max-width:88vw; padding:20px; border-radius:16px; text-align:center; font-weight:900; font-size:28px;">
+      <div id="resTitle">THẮNG</div>
+      <div id="resAmt" style="font-size:20px; margin-top:8px;">+0 đ</div>
+      <div id="resSub" style="font-size:13px; opacity:.9; margin-top:6px;"></div>
+    </div>
+  </div>
+
+  <script>
+  // =====================
+  // Utilities & state (kept compact)
+  // =====================
+  const STORAGE_KEY = 'bo_game_full_fit1screen_collapsible';
+  const ROUND_SECONDS = 60, BET_OPEN_SECONDS = 20, COOLDOWN_SECONDS = 10;
+  const MAX_CANDLES = 50, MAX_STAT = 100, MAX_LOG = 200;
+  const el = id => document.getElementById(id);
+  const fmt = v => Number(v||0).toLocaleString('vi-VN');
+  const rand = (a,b) => Math.random()*(b-a)+a;
+  const randi = (a,b) => Math.floor(rand(a,b+1));
+  const coin50 = () => Math.random()<0.5;
+  const nowText = () => new Date().toLocaleString('vi-VN');
+
+  // Debounced save to reduce localStorage writes
+  let _saveTimer = null;
+  function save(){ if(_saveTimer) clearTimeout(_saveTimer); _saveTimer = setTimeout(()=>{ try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }catch(e){} _saveTimer=null; }, 600); }
+
+  function load(){ try{ const raw = localStorage.getItem(STORAGE_KEY); if(raw) return JSON.parse(raw); }catch(e){} return null; }
+
+  function bootstrap(){
+    const startPrice = 2_650_000_000;
+    const arr = genInitialCandles(MAX_CANDLES - 1, startPrice, 0.008);
+    const stat = arr.map((c,i)=> i===0? true : (arr[i].c >= arr[i-1].c)).slice(-MAX_STAT);
+    return { balance: 100_000_000, candles: arr, stat, round:{index:1, phase:'OPEN', left:ROUND_SECONDS, myBets:[], sumLong:0, sumShort:0, people:0}, deposits:[], withdrawals:[], roundLog:[] };
+  }
+
+  let state = load() || bootstrap();
+
+  // =====================
+  // Chart init
+  // =====================
+  let chart=null, series=null, chartRO=null;
+  function initChart(){
+    try{
+      chart = LightweightCharts.createChart(el('chartLW'), {
+        layout:{background:{color:'#0b1020'}, textColor:'#c8d9f2'},
+        grid:{vertLines:{color:'#2a344d'},horzLines:{color:'#2a344d'}},
+        rightPriceScale:{borderVisible:false},
+        timeScale:{timeVisible:true,secondsVisible:true,barSpacing:8,rightOffset:8},
+        crosshair:{mode:LightweightCharts.CrosshairMode.Normal}
+      });
+      series = chart.addCandlestickSeries({upColor:'#2dd4bf',downColor:'#ef4444',wickUpColor:'#2dd4bf',wickDownColor:'#ef4444',borderUpColor:'#2dd4bf',borderDownColor:'#ef4444',priceLineVisible:false});
+      syncChart();
+      setTimeout(()=> attachChartResizeObserver(), 0);
+    }catch(e){ console.warn('chart init failed', e); }
+  }
+
+  function syncChart(){
+    if(!series) return;
+    series.setData(state.candles.map(c=>({ time: Math.floor(c.t/1000), open:c.o, high:c.h, low:c.l, close:c.c })));
+    updatePriceUI();
+    renderOHLC();
+  }
+
+  // =====================
+  // Candle helpers (same logic)
+  // =====================
+  function genInitialCandles(n, start, vol=0.01){
+    const out=[]; let p=start;
+    for(let i=0;i<n;i++){ const c = makeCandleFrom(p, vol); out.push(c); p = c.c; }
+    const now = Date.now();
+    for(let i=0;i<out.length;i++) out[i].t = now - (out.length - i) * 60 * 1000;
+    return out;
+  }
+  function makeCandleFrom(prevClose, vol){
+    const up = coin50();
+    const range = prevClose * rand(vol*0.5, vol*1.2);
+    const body = range * rand(0.3, 0.9);
+    const wick = range - body;
+    let o = prevClose, h, l, c;
+    if(up){ c = prevClose + body; h = c + wick * rand(0.2,0.8); l = prevClose - wick * rand(0.1,0.5); }
+    else { c = prevClose - body; l = c - wick * rand(0.2,0.8); h = prevClose + wick * rand(0.1,0.5); }
+    const hi = Math.max(o,h,c), lo = Math.min(o,l,c);
+    return { t: Date.now(), o: Math.round(o), h: Math.round(hi), l: Math.round(lo), c: Math.round(c), v: randi(50,5000) };
+  }
+
+  // =====================
+  // Live candle loop (optimized: RAF scheduling for UI updates)
+  // =====================
+  let live = { active:false, ticks:0, scenario:0, timeSec:null, intervalId:null };
+  function smoothStep(prev, scenario){ const amp = Math.max(1, Math.round(prev * 0.0005)); if(scenario===0) return prev + Math.random()*amp; if(scenario===1) return prev - Math.random()*amp; return prev + (Math.random()-0.5)*amp*1.1; }
+  function canBet(){ return state.round.phase==='OPEN' && state.round.left > (ROUND_SECONDS - BET_OPEN_SECONDS); }
+
+  let _pendingUI=false;
+  function scheduleUI(){
+    if(_pendingUI) return;
+    _pendingUI = true;
+    requestAnimationFrame(()=>{ _pendingUI=false; updatePriceUI(); renderOHLC(); });
+  }
+
+  function startLiveCandle(){
+    if(live.active) return;
+    live.active=true; live.ticks=0; live.scenario=randi(0,2);
+    const last = state.candles[state.candles.length-1]; const base = last?last.c:2_650_000_000; const open = Math.round(base);
+    const nowSec = Math.floor(Date.now()/1000);
+    live.timeSec = (last?Math.floor(last.t/1000):nowSec)+60;
+    const c = { t: live.timeSec*1000, o: open, h: open, l: open, c: open, v: 0 };
+    state.candles.push(c); if(state.candles.length>MAX_CANDLES) state.candles.shift();
+    syncChart(); state.round.phase='OPEN'; state.round.left=ROUND_SECONDS; state.round.myBets = state.round.myBets||[]; save(); renderAll();
+
+    live.intervalId = setInterval(()=>{
+      live.ticks++;
+      const k = state.candles[state.candles.length-1]; if(!k) return;
+      let next = Math.round(smoothStep(k.c, live.scenario));
+      if(next===k.c) next += (Math.random()<0.5?1:-1) * randi(1,10);
+      k.c = next;
+      if(k.c>k.h) k.h=k.c; if(k.c<k.l) k.l=k.c;
+      k.t = live.timeSec*1000; k.v = (k.v||0) + randi(1,30);
+      if(series && typeof series.update === 'function') series.update({ time: live.timeSec, open:k.o, high:k.h, low:k.l, close:k.c });
+      scheduleUI();
+      state.round.left = Math.max(0, ROUND_SECONDS - live.ticks);
+      el('timerBig').innerText = state.round.left + 's';
+      renderRoundUI();
+
+      if(canBet()){ simulateRandomPlayersOnce(); maybeRenderStatsThrottled(); }
+      if(live.ticks >= ROUND_SECONDS){ clearInterval(live.intervalId); live.intervalId=null; live.active=false; finalizeLiveCandle(); }
+    }, 1000);
+  }
+
+  // =====================
+  // Finalize candle (same behavior)
+  // =====================
+  function finalizeLiveCandle(){
+    const k = state.candles[state.candles.length-1]; if(!k) return;
+    const myLong = state.round.myBets.filter(b=>b.side==='UP').reduce((a,b)=>a+b.amount,0);
+    const myShort = state.round.myBets.filter(b=>b.side==='DOWN').reduce((a,b)=>a+b.amount,0);
+
+    let desiredSide;
+    if(myLong===0 && myShort===0) desiredSide = (state.round.sumLong === state.round.sumShort)? (Math.random()<0.5?'UP':'DOWN'):(state.round.sumLong>state.round.sumShort?'UP':'DOWN');
+    else if(myLong>myShort) desiredSide='UP'; else if(myShort>myLong) desiredSide='DOWN';
+    else {
+      const othersLong = Math.max(0, state.round.sumLong - myLong);
+      const othersShort = Math.max(0, state.round.sumShort - myShort);
+      desiredSide = (othersLong === othersShort)? (Math.random()<0.5?'UP':'DOWN') : (othersLong>othersShort?'UP':'DOWN');
+    }
+
+    const actual = (Math.random() < 0.9) ? desiredSide : (desiredSide === 'UP' ? 'DOWN' : 'UP');
+    const step = randi(2000,70000);
+    if(actual==='UP') k.c = Math.max(k.o + step, k.c); else k.c = Math.min(k.o - step, k.c);
+    k.h = Math.max(k.h,k.c,k.o); k.l = Math.min(k.l,k.c,k.o);
+
+    if(series && typeof series.update === 'function') series.update({ time: live.timeSec, open:k.o, high:k.h, low:k.l, close:k.c });
+    scheduleUI();
+
+    state.stat.push(k.c >= k.o); if(state.stat.length>MAX_STAT) state.stat.shift();
+
+    const winBet = state.round.myBets.filter(b=>b.side===actual);
+    const loseBet = state.round.myBets.filter(b=>b.side!==actual);
+    const win = winBet.reduce((a,b)=>a+b.amount,0), lose = loseBet.reduce((a,b)=>a+b.amount,0);
+    const profit = win * 2; if(win>0) state.balance += profit;
+
+    state.roundLog.unshift({ i: state.round.index, time: nowText(), res: actual, long: state.round.sumLong, short: state.round.sumShort, people: state.round.people, myWin: win, myLose: lose });
+    if(state.roundLog.length > MAX_LOG) state.roundLog = state.roundLog.slice(0,MAX_LOG);
+
+    state.round.myBets = []; state.round.sumLong = 0; state.round.sumShort = 0;
+    save(); renderAll();
+
+    if((win+lose) > 0){
+      if(win>0 && lose===0) showResultOverlay('WIN', profit, 0, actual);
+      else if(win>0 && lose>0) showResultOverlay('DRAW', profit, lose, actual);
+      else showResultOverlay('LOSE', 0, lose, actual);
+    } else hideResultOverlay();
+
+    state.round.phase='COOLDOWN'; state.round.left = COOLDOWN_SECONDS; renderRoundUI();
+    const cd = setInterval(()=>{ state.round.left--; renderRoundUI(); if(state.round.left<=0){ clearInterval(cd); state.round.index++; startRound(); } }, 1000);
+  }
+
+  // =====================
+  // Round lifecycle & bots
+  // =====================
+  function startRound(){
+    if(live.intervalId){ clearInterval(live.intervalId); live.intervalId=null; }
+    live.active=false;
+    state.round.phase='OPEN'; state.round.left = ROUND_SECONDS; state.round.myBets = [];
+    state.round._targetPeople = randi(1000,5000);
+    state.round._targetLong = randi(1_000_000_000,4_000_000_000);
+    state.round._targetShort = randi(1_000_000_000,4_000_000_000);
+    state.round.people = 0; state.round.sumLong = 0; state.round.sumShort = 0;
+    save(); renderAll(); renderStats(); startLiveCandle();
+  }
+
+  function simulateRandomPlayersOnce(){
+    const openLeft = state.round.left - (ROUND_SECONDS - BET_OPEN_SECONDS); if(openLeft<=0) return;
+    const remainP = Math.max(0, (state.round._targetPeople||0) - state.round.people);
+    const remainL = Math.max(0, (state.round._targetLong||0) - state.round.sumLong);
+    const remainS = Math.max(0, (state.round._targetShort||0) - state.round.sumShort);
+    const jitter = m => Math.max(1, Math.round(m * (0.6 + Math.random()*0.8)));
+    state.round.people += Math.min(remainP, jitter(remainP/openLeft));
+    state.round.sumLong += Math.min(remainL, jitter(remainL/openLeft));
+    state.round.sumShort += Math.min(remainS, jitter(remainS/openLeft));
+  }
+
+  // throttle stats render to every 1.5s to reduce DOM churn
+  let _lastStatRender = 0;
+  function maybeRenderStatsThrottled(){
+    const now = Date.now();
+    if(now - _lastStatRender > 1500){ renderStats(); _lastStatRender = now; }
+  }
+
+  // =====================
+  // UI renders (compact)
+  // =====================
+  function updatePriceUI(){
+    const k = state.candles[state.candles.length-1];
+    if(!k){ el('pxNow').textContent='-'; el('pxNow2').textContent='-'; el('pxDiff') && (el('pxDiff').textContent='-'); el('pxRange') && (el('pxRange').textContent='-'); return; }
+    const diff = k.c - k.o;
+    el('pxNow').textContent = fmt(k.c) + ' đ';
+    el('pxNow2').textContent = fmt(k.c) + ' đ';
+    if(el('pxDiff')){ el('pxDiff').textContent = (diff>=0?'+':'') + fmt(diff) + ' đ'; el('pxDiff').className = diff>=0? 'text-emerald-300' : 'text-rose-300'; }
+    if(el('pxRange')) el('pxRange').textContent = `${fmt(k.l)} → ${fmt(k.h)}`;
+  }
+
+  function renderOHLC(){
+    const last = state.candles[state.candles.length-1];
+    if(!last) { ['hudO','hudH','hudL','hudC','hudV'].forEach(id=> el(id) && (el(id).textContent='—')); return; }
+    el('hudO').textContent = fmt(last.o); el('hudH').textContent = fmt(last.h); el('hudL').textContent = fmt(last.l); el('hudC').textContent = fmt(last.c); el('hudV').textContent = last.v!=null? Number(last.v).toLocaleString('en-US') : '—';
+  }
+
+  function renderAll(){ renderBalance(); renderRoundUI(); renderStats(); renderLogs(); renderDeposits(); renderWithdrawals(); renderMini(); renderPairInfo(); renderMyBetLine(); }
+
+  function renderBalance(){
+    const b = state.balance; let rank='—';
+    if(b>=10_000_000_000) rank='Đá quý'; else if(b>=1_000_000_000) rank='Kim cương'; else if(b>=100_000_000) rank='Vàng'; else if(b>=10_000_000) rank='Bạc'; else if(b>=1_000_000) rank='Đồng';
+    el('rankText').textContent = `Rank: ${rank}`; el('balanceText').textContent = fmt(b) + ' đ';
+  }
+
+  function renderRoundUI(){
+    el('roundBadge').textContent = state.round.phase;
+    el('phaseNext') && (el('phaseNext').textContent = state.round.phase==='OPEN'?'KẾT QUẢ':'OPEN');
+    const total = state.round.phase==='OPEN'? ROUND_SECONDS : COOLDOWN_SECONDS;
+    const left = Math.max(0, Math.min(total, state.round.left));
+    el('roundProgress').style.width = (100 - Math.round(left/total*100)) + '%';
+    const mm = String(Math.floor(left/60)).padStart(2,'0'), ss = String(left%60).padStart(2,'0');
+    el('roundCountdown').textContent = `${mm}:${ss}`;
+    el('timerBig').innerText = state.round.left + 's';
+  }
+
+  function renderStats(){
+    const up = state.stat.filter(Boolean).length, down = state.stat.length - up;
+    el('statUp').textContent = up; el('statDown').textContent = down;
+    el('statPeople').textContent = fmt(state.round.people); el('statLong').textContent = fmt(state.round.sumLong); el('statShort').textContent = fmt(state.round.sumShort);
+  }
+
+  function renderLogs(){
+    const box = el('roundLog');
+    if(!state.roundLog.length){ box.innerHTML = '<div class="text-xs muted">Chưa có dữ liệu</div>'; return; }
+    let html = `<table class="text-sm w-full"><thead><tr><th>Phiên</th><th>KQ</th><th>Long</th><th>Short</th><th>Người</th><th>Thời gian</th><th>My Win</th><th>My Lose</th></tr></thead><tbody>`;
+    for(const r of state.roundLog.slice(0,10)){
+      html += `<tr><td>#${r.i}</td><td class="${r.res==='UP'?'text-emerald-400':'text-rose-400'}">${r.res}</td><td>${fmt(r.long)}</td><td>${fmt(r.short)}</td><td>${fmt(r.people)}</td><td>${r.time}</td><td>${fmt(r.myWin)}</td><td>${fmt(r.myLose)}</td></tr>`;
+    }
+    html += '</tbody></table>';
+    box.innerHTML = html;
+  }
+
+  function renderDeposits(){ const box = el('depList'); if(!box) return; box.innerHTML = state.deposits.map(d=>`<div class="ghost p-2 rounded"><div class="font-semibold ${d.status==='THÀNH CÔNG'?'text-emerald-300':'text-amber-300'}">${d.status==='THÀNH CÔNG'?'✅':'⏳'} ${fmt(d.amount)} đ • ${d.status}</div><div class="text-xs muted">${d.time}</div></div>`).join('') || '<div class="text-xs muted">—</div>'; }
+
+  function renderWithdrawals(){ const box = el('wList'); if(!box) return; box.innerHTML = state.withdrawals.map(w=>`<div class="ghost p-2 rounded"><div class="font-semibold ${w.status==='THÀNH CÔNG'?'text-emerald-300':'text-amber-300'}">-${fmt(w.amount)} đ • ${w.status}</div><div class="text-xs muted">${w.bank} • ${w.acc} • ${w.name} • ${w.time}</div></div>`).join('') || '<div class="text-xs muted">—</div>'; }
+
+  function renderMini(){ const dep = el('miniDep'), wit = el('miniWit'); if(dep) dep.innerHTML = state.deposits.slice(0,6).map(d=>`<div class='text-xs'>${d.time} • +${fmt(d.amount)} đ</div>`).join('') || '<div class="text-xs muted">—</div>'; if(wit) wit.innerHTML = state.withdrawals.slice(0,6).map(w=>`<div class='text-xs'>${w.time} • -${fmt(w.amount)} đ</div>`).join('') || '<div class="text-xs muted">—</div>'; }
+  function renderPairInfo(){ updatePriceUI(); }
+  function renderMyBetLine(){ const long = state.round.myBets.filter(b=>b.side==='UP').reduce((a,b)=>a+b.amount,0); const short = state.round.myBets.filter(b=>b.side==='DOWN').reduce((a,b)=>a+b.amount,0); el('myBetLine').textContent = `Bạn đang chọn: ${currentSide==='UP'?'TĂNG':'GIẢM'} • Vé Tăng: ${fmt(long)} đ • Vé Giảm: ${fmt(short)} đ`; el('totalBetLine').textContent = `Tổng đã đặt: ${fmt(long+short)} đ`; }
+
+  // =====================
+  // Betting handlers
+  // =====================
+  let currentSide = 'UP';
+  function setSide(s){ currentSide = s; el('btnUp').classList.toggle('active', s==='UP'); el('btnDown').classList.toggle('active', s==='DOWN'); el('btnUp').setAttribute('aria-pressed', s==='UP'); el('btnDown').setAttribute('aria-pressed', s==='DOWN'); renderMyBetLine(); }
+  function addBetAmount(v){ const cur = Number(el('betAmount').value||0); el('betAmount').value = cur + Number(v); }
+  function allin(){ el('betAmount').value = state.balance; }
+  function submitBet(){ if(!canBet()) return alert('Chỉ được đặt trong 20 giây đầu của mỗi phiên.'); const amt = Math.max(1, Number(el('betAmount').value||0)); if(amt<=0) return alert('Nhập số tiền hợp lệ'); if(state.balance<amt) return alert('Số dư không đủ'); state.balance -= amt; state.round.myBets.push({ side: currentSide, amount: amt }); if(currentSide==='UP') state.round.sumLong += amt; else state.round.sumShort += amt; state.round.people++; el('betAmount').value=''; save(); renderAll(); }
+
+  // =====================
+  // Deposit / Withdraw (compact)
+  // =====================
+  function openDep(){ el('modalDep').style.display='flex'; }
+  function closeDep(){ el('modalDep').style.display='none'; }
+  function openWit(){ el('modalWit').style.display='flex'; }
+  function closeWit(){ el('modalWit').style.display='none'; }
+  function formatDepAmount(input){ let raw = (input.value||'').replace(/,/g,'').replace(/\D/g,''); input.value = raw?Number(raw).toLocaleString('en-US'):''; }
+  function getDepAmount(){ const val = (el('depSel').value||'').replace(/,/g,'').trim(); return Number(val)||0; }
+  function setDepValue(v){ el('depSel').value = Number(v||0).toLocaleString('en-US'); }
+
+  async function copySTK(){ const txt = el('stkNumber').textContent.trim(); try{ if(navigator.clipboard?.writeText) await navigator.clipboard.writeText(txt); else { const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); } alert('Đã sao chép STK'); }catch(e){ alert('Không thể sao chép'); } }
+
+  function deposit(){
+    const amt = getDepAmount(); const file = el('depFile').files[0]; if(amt<=0) return alert('Chọn số tiền hợp lệ'); if(!file) return alert('Vui lòng tải ảnh biên lai');
+    const tx = { id: Date.now(), amount: amt, time: nowText(), status: 'ĐANG DUYỆT' };
+    state.deposits.unshift(tx); save(); renderDeposits(); renderMini(); alert('Yêu cầu nạp đã gửi. Chờ 40s để duyệt...'); closeDep();
+    setTimeout(()=>{ const t = state.deposits.find(x=>x.id===tx.id); if(t){ t.status='THÀNH CÔNG'; state.balance += t.amount; save(); renderAll(); alert(`Nạp ${fmt(t.amount)} đ thành công`); try{ el('depFile').value=''; el('depPreview').src=''; el('depPreview').classList.add('hidden'); el('depSel').value=''; }catch(e){} } }, 40000);
+  }
+
+  function withdraw(){
+    const bank = el('wBank').value.trim(), acc = el('wAcc').value.trim(), name = el('wName').value.trim(), amt = Math.max(0, Number(el('wAmount').value||0));
+    if(!bank||!acc||!name||amt<=0) return alert('Điền đủ thông tin'); if(amt < 5000000) return alert('Số tiền rút tối thiểu 5,000,000 đ'); if(state.balance < amt) return alert('Số dư không đủ');
+    state.balance -= amt; const tx = { id: Date.now(), amount: amt, bank, acc, name, time: nowText(), status: 'ĐANG XỬ LÝ' }; state.withdrawals.unshift(tx); save(); renderAll(); alert('Tạo lệnh rút thành công. Đang xử lý...');
+    setTimeout(()=>{ const t = state.withdrawals.find(x=>x.id===tx.id); if(t){ t.status='THÀNH CÔNG'; save(); renderAll(); alert('Rút tiền THÀNH CÔNG'); } }, 3600000);
+  }
+
+  // =====================
+  // Result overlay (simple)
+  // =====================
+  let resultTimer = null;
+  function showResultOverlay(type, profit=0, lose=0, side='UP'){
+    const overlay = el('resultOverlay'), box = el('resultBox'), title = el('resTitle'), amt = el('resAmt'), sub = el('resSub');
+    if(!overlay || !box) return;
+    box.className = ''; box.classList.add('res-box');
+    if(type==='WIN'){ title.textContent='THẮNG'; amt.textContent = `+${fmt(profit)} đ`; sub.textContent = `Kết quả: ${side==='UP'?'TĂNG':'GIẢM'}`; box.style.background = 'linear-gradient(180deg,#16a34a,#059669)'; box.style.color='#ecfeff'; }
+    else if(type==='LOSE'){ title.textContent='THUA'; amt.textContent = `-${fmt(lose)} đ`; sub.textContent = `Kết quả: ${side==='UP'?'TĂNG':'GIẢM'}`; box.style.background='linear-gradient(180deg,#ef4444,#b91c1c)'; box.style.color='#fff5f5'; }
+    else { title.textContent='HOÀ LÃI'; amt.textContent = `+${fmt(profit)} đ • -${fmt(lose)} đ`; sub.textContent = `Kết quả: ${side==='UP'?'TĂNG':'GIẢM'}`; box.style.background = 'linear-gradient(180deg,#2563eb,#1d4ed8)'; box.style.color='#eaf2ff'; }
+    overlay.style.display = 'flex';
+    if(resultTimer) clearTimeout(resultTimer);
+    resultTimer = setTimeout(()=>{ overlay.style.display='none'; }, 5000);
+  }
+  function hideResultOverlay(){ el('resultOverlay').style.display='none'; }
+
+  // =====================
+  // Resize observer for chart
+  // =====================
+  function attachChartResizeObserver(){
+    const holder = el('chartLW'); if(!holder || !chart) return; if(chartRO) chartRO.disconnect();
+    chartRO = new ResizeObserver(entries=>{ for(const e of entries){ const {width,height} = e.contentRect; chart.applyOptions({ width: Math.floor(width), height: Math.floor(height) }); }});
+    chartRO.observe(holder);
+  }
+
+  // =====================
+  // Viewport unit fix so 100% fits mobile (header excluded)
+  // =====================
+  function setViewportUnit(){
+    const vh = (window.visualViewport ? window.visualViewport.height : window.innerHeight) * 0.01;
+    document.documentElement.style.setProperty('--vh', `${vh}px`);
+    const header = Math.max(48, Math.min(80, Math.round((window.visualViewport?window.visualViewport.height:window.innerHeight) * 0.08)));
+    document.documentElement.style.setProperty('--header-h', header + 'px');
+  }
+  setViewportUnit();
+  window.addEventListener('resize', setViewportUnit, { passive:true });
+  window.addEventListener('orientationchange', setViewportUnit);
+  if(window.visualViewport) window.visualViewport.addEventListener('resize', setViewportUnit, { passive:true });
+
+  // Pause when not visible to save CPU/battery
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.hidden){
+      if(live.intervalId){ clearInterval(live.intervalId); live.intervalId=null; live.active=false; }
+    } else {
+      if(!live.active && state.round.phase==='OPEN') startLiveCandle();
+    }
+  });
+
+  // =====================
+  // Collapsible helper
+  // =====================
+  function setupToggle(btnId, panelId, opts = {}) {
+    const btn = document.getElementById(btnId);
+    const panel = document.getElementById(panelId);
+    if(!btn || !panel) return;
+    const hideLabel = opts.hideLabel || 'Ẩn';
+    const showLabel = opts.showLabel || 'Hiện';
+    const setState = (open) => {
+      panel.classList.toggle('collapsed', !open);
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      btn.textContent = open ? hideLabel : showLabel;
+      if(open) {
+        const first = panel.querySelector('input, button, a, textarea, [tabindex]');
+        if(first) first.focus({ preventScroll:true });
+      }
+    };
+    // initialize
+    setState(!panel.classList.contains('collapsed'));
+    btn.addEventListener('click', ()=>{
+      const isOpen = btn.getAttribute('aria-expanded') === 'true';
+      setState(!isOpen);
+      if(typeof setViewportUnit === 'function') setViewportUnit();
+      if(window.chart && typeof attachChartResizeObserver === 'function') {
+        setTimeout(()=> attachChartResizeObserver(), 150);
+      }
+    });
+  }
+
+  // =====================
+  // Events wiring and boot
+  // =====================
+  document.addEventListener('DOMContentLoaded', ()=>{
+    // wire buttons
+    el('btnUp').addEventListener('click', ()=> setSide('UP'));
+    el('btnDown').addEventListener('click', ()=> setSide('DOWN'));
+    document.querySelectorAll('[data-amt]').forEach(b=> b.addEventListener('click', ()=> addBetAmount(Number(b.dataset.amt))));
+    el('btnAllin').addEventListener('click', allin);
+    el('betSubmit').addEventListener('click', submitBet);
+    el('openDep').addEventListener('click', openDep);
+    el('openWit').addEventListener('click', openWit);
+    document.querySelectorAll('.amt').forEach(btn => btn.addEventListener('click', ()=> setDepValue(btn.dataset.v)));
+    el('depSel') && el('depSel').addEventListener('input', (e)=> formatDepAmount(e.target));
+    el('depFile') && el('depFile').addEventListener('change', (e)=>{ const f = e.target.files[0]; const img = el('depPreview'); if(f){ img.src = URL.createObjectURL(f); img.classList.remove('hidden'); } else { img.src=''; img.classList.add('hidden'); }});
+    el('depSubmit') && el('depSubmit').addEventListener('click', deposit);
+    el('btnCopyStk') && el('btnCopyStk').addEventListener('click', copySTK);
+    el('wBtn') && el('wBtn').addEventListener('click', withdraw);
+    el('togglePCModeMobile') && el('togglePCModeMobile').addEventListener('click', ()=> document.body.classList.toggle('pc-mode'));
+
+    // setup collapsible history toggle
+    setupToggle('btnToggleHistory', 'historyPanel', { hideLabel: 'Ẩn', showLabel: 'Hiện' });
+
+    // init chart after DOM ready
+    initChart();
+    attachChartResizeObserver();
+    renderAll();
+    // start rounds
+    startRound();
+  });
+
+  // helper clamp
+  function clamp(v,min,max){ return Math.min(max, Math.max(min, v)); }
+
+  </script>
+</body>
+</html>
